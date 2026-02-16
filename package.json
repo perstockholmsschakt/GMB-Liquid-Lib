@@ -1,6 +1,6 @@
 {
   "name": "gmb-liquid-lib",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Google Apps Script library for GMB Liquid operations, with TypeScript, clasp, and autocomplete support in both the GAS editor and local development",
   "type": "module",
   "main": "dist/bundle.js",
