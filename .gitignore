@@ -1,0 +1,9 @@
+node_modules/
+.clasp.json
+
+# Genererade filer (skapas av `npm run build`)
+dist/bundle.js
+dist/bundle.js.map
+dist/types/
+dist/_stubs.js
+dist/appsscript.json

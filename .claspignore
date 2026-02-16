@@ -1,0 +1,5 @@
+# Typdeklarationer används bara lokalt under utveckling – ska inte pushas till GAS
+types/**
+
+# Source maps behövs inte i GAS
+**/*.js.map
