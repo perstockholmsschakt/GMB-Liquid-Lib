@@ -95,6 +95,14 @@ export function replaceLiquids(
             Logger.log(error);
           }
           break;
+        case MimeType.GOOGLE_SLIDES:
+          try {
+            replaceLiquidInSlide(file, variables);
+          } catch (error) {
+            Logger.log(`Gick inte att byta ut variabler i slide: ${file.id}`);
+            Logger.log(error);
+          }
+          break;
       }
     }
   });
@@ -234,42 +242,82 @@ export type FileWithLiquid = {
  * Traverserar undermappar rekursivt.
  *
  * @param folderIds Lista med Google Drive mapp-ID:n att söka i.
+ * @param driveId Internt: ID för den delade enhet mappstrukturen ligger i,
+ *   `null` om den ligger i "Min enhet". Slås upp automatiskt vid första
+ *   anropet (då parametern är `undefined`) och förs sedan vidare genom
+ *   rekursionen så att uppslaget bara görs en gång.
  * @returns Platt lista med alla matchande filer och mappar.
  */
-const getAllFilesWithLiquidFromFolder = (
-  folderIds: string[]
-): GoogleAppsScript.Drive.Schema.File[] => {
-  const mimeTypes = [
+export function getAllFilesWithLiquidFromFolder (
+  folderIds: string[],
+  driveId?: string | null
+): GoogleAppsScript.Drive.Schema.File[]  {
+  if (driveId === undefined) {
+    const rootFolder = Drive.Files?.get(folderIds[0], {
+      fields: 'driveId',
+      supportsAllDrives: true,
+    }) as { driveId?: string };
+    driveId = rootFolder?.driveId ?? null;
+  }
+
+  const contentMimeTypes = [
     'application/vnd.google-apps.document',
     'application/vnd.google-apps.spreadsheet',
-    'application/vnd.google-apps.folder',
+    'application/vnd.google-apps.presentation',
   ];
+  // Mappar måste matchas oavsett innehåll/namn så att traverseringen
+  // inte av misstag stannar vid en mapp som saknar '{{' i namn/innehåll.
+  // Dokument/sheets/slides ska fortfarande bara matchas om de innehåller '{{'.
   const query =
-    `(name contains '{{' or fullText contains '{{') and (` +
+    `(` +
     folderIds.map(id => `'${id}' in parents`).join(' or ') +
     `) and trashed = false and (` +
-    mimeTypes.map(type => `mimeType = '${type}'`).join(' or ') +
+    `mimeType = '${MimeType.FOLDER}' or (` +
+    `(name contains '{{' or fullText contains '{{') and (` +
+    contentMimeTypes.map(type => `mimeType = '${type}'`).join(' or ') +
+    `))` +
     ')';
   Logger.log(query);
-  const files = (
-    Drive.Files?.list({
+
+  // Med känt driveId kan sökningen begränsas till just den enheten
+  // ('drive') istället för att söka brett över alla enheter ('allDrives').
+  const corporaArgs = driveId
+    ? { corpora: 'drive', driveId, includeItemsFromAllDrives: true, supportsAllDrives: true }
+    : { corpora: 'user' };
+
+  let files: GoogleAppsScript.Drive.Schema.File[] = [];
+  let pageToken: string | undefined = undefined;
+
+  do {
+    const response = Drive.Files?.list({
       q: query,
-      includeItemsFromAllDrives: true,
-      includeTeamDriveItems: true,
-      supportsTeamDrives: true,
-    }) as { files: GoogleAppsScript.Drive.Schema.File[] }
-  ).files;
+      ...corporaArgs,
+      pageSize: 1000,
+      pageToken,
+    }) as {
+      files: GoogleAppsScript.Drive.Schema.File[];
+      nextPageToken?: string;
+    };
+
+    files = [...files, ...(response.files ?? [])];
+    pageToken = response.nextPageToken;
+  } while (pageToken);
+
+  files.sort((a, b) =>
+    (a as { name: string }).name.localeCompare((b as { name: string }).name)
+  );
 
   let result = [...files];
 
-  if (files) {
-    const childFolderIds = files
-      .filter(file => file.mimeType === MimeType.FOLDER)
-      .map(folder => folder.id) as string[];
+  const childFolderIds = files
+    .filter(file => file.mimeType === MimeType.FOLDER)
+    .map(folder => folder.id) as string[];
 
-    if (childFolderIds.length > 0) {
-      result = [...result, ...getAllFilesWithLiquidFromFolder(childFolderIds)];
-    }
+  if (childFolderIds.length > 0) {
+    result = [
+      ...result,
+      ...getAllFilesWithLiquidFromFolder(childFolderIds, driveId),
+    ];
   }
 
   return result;
@@ -318,6 +366,10 @@ export function getAllVariableNamesFromFolder(folderId: string): {
       case MimeType.GOOGLE_SHEETS:
         Logger.log(`filen ${fileId} är ett google sheets`);
         liquidsInFile.push(...getLiquidsFromSheet(fileId));
+        break;
+      case MimeType.GOOGLE_SLIDES:
+        Logger.log(`filen ${fileId} är en google slides`);
+        liquidsInFile.push(...getLiquidsFromSlide(fileId));
         break;
       case MimeType.FOLDER:
         {
@@ -410,6 +462,32 @@ const getLiquidsFromString = (text: string) => {
 };
 
 /**
+ * Ersätter liquid-variabler i en Google Slides-presentation via Slides API:s `batchUpdate`.
+ *
+ * @param file Filen vars innehåll ska uppdateras.
+ * @param variables Nyckel-värde-par med liquid-variabler och ersättningssträngar.
+ */
+export function replaceLiquidInSlide(file: FileWithLiquid, variables: Variables) {
+  Logger.log(`Byter ut variabler i Slide: ${file.id}`);
+  Logger.log(file.liquids);
+  Logger.log(variables);
+  const requests = file.liquids
+    .filter(liquid => variables[liquid])
+    .map<GoogleAppsScript.Slides.Schema.Request>(liquid => ({
+      replaceAllText: {
+        replaceText: variables[liquid],
+        containsText: {
+          text: liquid,
+          matchCase: false,
+        },
+      },
+    }));
+  Logger.log(requests);
+  const res = Slides.Presentations?.batchUpdate({ requests }, file.id);
+  Logger.log(res);
+}
+
+/**
  * Läser ut alla unika liquid-variabler från ett Google Sheets-kalkylblad.
  * Söker igenom alla celler som innehåller `{{`.
  *
@@ -430,4 +508,33 @@ export function getLiquidsFromSheet(fileId: string) {
   });
   console.timeEnd(timerName);
   return [...new Set(result)];
+}
+
+/**
+ * Läser ut alla unika liquid-variabler från en Google Slides-presentation.
+ * Söker igenom alla slides, shapes och tabeller.
+ *
+ * @param fileId Google Drive fil-ID för presentationen.
+ * @returns Lista med unika liquid-variabler funna i presentationen.
+ */
+export function getLiquidsFromSlide(fileId: string) {
+  const timerName = `getLiquidsFromSlide ${fileId}`;
+  console.time(timerName);
+  const presentation = SlidesApp.openById(fileId);
+  let text = '';
+  presentation.getSlides().forEach(slide => {
+    slide.getShapes().forEach(shape => {
+      text += ' ' + shape.getText().asString();
+    });
+    slide.getTables().forEach(table => {
+      for (let r = 0; r < table.getNumRows(); r++) {
+        for (let c = 0; c < table.getNumColumns(); c++) {
+          text += ' ' + table.getCell(r, c).getText().asString();
+        }
+      }
+    });
+  });
+  const result = getLiquidsFromString(text);
+  console.timeEnd(timerName);
+  return result;
 }

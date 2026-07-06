@@ -25,7 +25,10 @@ Object.keys(_GmbLiquidLib).forEach(function (key) {
       declarationMap: false,
     }),
     copy({
-      targets: [{ src: 'src/appsscript.json', dest: 'dist' }],
+      targets: [
+        { src: 'src/appsscript.json', dest: 'dist' },
+        { src: 'src/test.js', dest: 'dist' },
+      ],
     }),
   ],
 };
